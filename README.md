@@ -214,6 +214,7 @@ for (const block of blocks) {
 		}
 
 		mountEmbed(containerId, createEmbed(config));
+		block.removeAttribute("data-mapsight-embed");
 	} catch (error) {
 		// One broken map must not stop the other maps on the page.
 		console.error("The map could not start", error);
