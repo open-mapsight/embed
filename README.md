@@ -49,7 +49,7 @@ Requires PHP 8.2+. MIT.
 | Assets, mount container, boot script | **This library** |
 | Sidecar try / timeout / circuit breaker / fail-open | **This library** |
 | React render + dehydrated GIS state | **Sidecar** (`ghcr.io/open-mapsight/ssr-sidecar`) + your `render.js` |
-| Hydrate in the browser | **`@mapsight/ui`** `mountEmbed` |
+| `embed.js` with `mountEmbed`, or `boot.js` | **Host** build, on top of `@mapsight/ui` (see [Browser files](#browser-files)) |
 
 SSR is acceleration, not a hard dependency. If the sidecar is down, slow, or
 returns junk, the page still boots client-only.
@@ -117,6 +117,7 @@ echo $result->html;
 `$result->html` is a **fragment**, not a document. The same content is also
 split into `stylesheetHtml`, `preloadHtml`, `containerHtml`, and
 `bootScriptHtml` so a CMS head-injection API can take the links.
+`dataBlockHtml` is only set [without an inline script](#without-an-inline-script).
 `$result->pageMeta` is set only when the normalised request URL has a share
 parameter (`?feature=` / `?module=` by default) *and* the sidecar returned
 meta. `$result->ssr` is `disabled` / `rendered` / `cached` /
@@ -128,13 +129,117 @@ identifier (not `my-map`, not a reserved word). `containerId` must match
 `^[A-Za-z][A-Za-z0-9_:.-]*$` and stay stable across renders or the cache
 will miss. `containerClassName` is optional. `locale` and `deviceClass` are
 forwarded in sidecar `options` when set. `assetVersion` cache-busts CSS and
-both modules. `scriptNonce` is emitted on the inline module script.
+both modules. `scriptNonce` is emitted on the module script and on the
+`modulepreload` links. Use a new value for every response, which also means
+that shared caches must not store the page.
 
 Pass `requestUrl` (path + search) and, when that URL is path-only,
 `pageOrigin` so the sidecar can make absolute canonical / `og:url` /
 default `og:image`. The client keeps only configured share parameters on
 that URL (default `feature`, `module`) before it reaches the cache key, the
 sidecar, or the pageMeta gate.
+
+### Browser files
+
+Your build provides these files below `{assetBase}/assets/`. No published
+package exports `mountEmbed`.
+
+| File | Needed | Content |
+| --- | --- | --- |
+| `mapsight.css` | Always | The stylesheet |
+| `embed.js` | With the inline script (default) | Exports `mountEmbed(containerId, options)` |
+| `{preset}.js` | With the inline script (default) | Exports the preset factory, named like `preset` |
+| `boot.js` | With `inlineScript: false` | Starts every map on the page |
+
+[`mapsight-host-starter`](https://github.com/open-mapsight/mapsight/tree/main/starters/mapsight-host-starter)
+has the build for these files. Add `mountEmbed` to its `entries/embed.ts`:
+
+```ts
+import browserEmbed from "@mapsight/ui/embed/browser";
+
+export function mountEmbed(
+	containerId: string,
+	options: Parameters<typeof browserEmbed>[1],
+): void {
+	const container = document.getElementById(containerId);
+	if (!container) {
+		throw new Error(`Map container "${containerId}" not found`);
+	}
+
+	browserEmbed(container, options); // also reads data-dehydrated-state
+}
+```
+
+### Without an inline script
+
+A strict Content Security Policy blocks the inline script. `inlineScript: false`
+replaces it with a JSON data block, which browsers don't execute, and a script
+file. The page needs no nonce, so shared caches can store it:
+
+```php
+$result = $renderer->render(new EmbedRequest(
+    preset: 'simpleMap',
+    containerId: 'mapsight-embed-1',
+    config: $mapOptions,
+    inlineScript: false,
+));
+```
+
+```html
+<div id="mapsight-embed-1"></div>
+<script type="application/json" data-mapsight-embed>{"containerId":"mapsight-embed-1","preset":"simpleMap","config":{}}</script>
+<script type="module" src="/mapsight/plan/assets/boot.js"></script>
+```
+
+Add the script file to your build, in the starter as `entries/boot.ts` and as
+`boot` in `HOST_EMBED_TYPE_ENTRIES`:
+
+```ts
+import {simpleMap} from "../src/presets/simpleMap.ts";
+import {mountEmbed} from "./embed.ts";
+
+/** Only these presets can start. */
+const presets = new Map([["simpleMap", simpleMap]]);
+
+const blocks = document.querySelectorAll(
+	'script[type="application/json"][data-mapsight-embed]',
+);
+
+for (const block of blocks) {
+	try {
+		const {containerId, preset, config} = JSON.parse(block.textContent ?? "");
+		const createEmbed = presets.get(preset);
+		if (!createEmbed) {
+			throw new Error(`Unknown preset "${preset}"`);
+		}
+
+		mountEmbed(containerId, createEmbed(config));
+		block.removeAttribute("data-mapsight-embed");
+	} catch (error) {
+		// One broken map must not stop the other maps on the page.
+		console.error("The map could not start", error);
+	}
+}
+```
+
+If your CMS collects scripts and stylesheets itself, print only
+`$result->containerHtml . $result->dataBlockHtml` and register `mapsight.css`
+and `boot.js` there. In TYPO3:
+
+```php
+// $assets is TYPO3\CMS\Core\Page\AssetCollector
+$assets->addStyleSheet('mapsight', '/mapsight/plan/assets/mapsight.css', [], ['external' => true]);
+$assets->addJavaScript('mapsight', '/mapsight/plan/assets/boot.js', ['type' => 'module'], ['external' => true]);
+```
+
+- `external` keeps the address as it is. Without it, TYPO3 looks for the path
+  in the server's file system, finds nothing and prints a tag without address.
+- GSB 11: also pass `'integrity' => ''` in the third argument of both calls.
+  Otherwise the extension `gsb_csp` (2.2.3) adds a hash that doesn't match the
+  file, and the browser blocks it.
+- GSB 11 with the hash-based policy: allow the folder of these files for
+  `script-src` and `script-src-elem` in the `csp.yaml` of the site. `boot.js`
+  loads more files, and those have no hash.
 
 ### Server-Timing
 

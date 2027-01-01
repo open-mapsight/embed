@@ -42,6 +42,11 @@ final class EmbedRequest
         public readonly ?string $scriptNonce = null,
         /** Absolute URL of the host's own Open Graph endpoint ({@see SsrClient::ogImage()}). */
         public readonly ?string $ogImageEndpoint = null,
+        /**
+         * False replaces the inline script with a JSON data block and the host's
+         * own `boot.js` ({@see RenderedEmbed::$dataBlockHtml}).
+         */
+        public readonly bool $inlineScript = true,
     ) {
         self::assertJsIdentifier($this->preset, 'preset');
         if (preg_match('/^[A-Za-z][A-Za-z0-9_:.-]*$/', $this->containerId) !== 1) {

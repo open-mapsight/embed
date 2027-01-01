@@ -391,6 +391,167 @@ final class RendererTest extends TestCase
         $this->assertStringNotContainsString('</script><script>alert(1)</script>', $result->bootScriptHtml);
     }
 
+    public function test_script_nonce_covers_the_module_preloads(): void
+    {
+        $withNonce = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-nonce',
+            config: [],
+            scriptNonce: 'abc-1',
+        ));
+        $withoutNonce = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-nonce',
+            config: [],
+        ));
+
+        $this->assertSame(
+            '<link rel="modulepreload" href="/mapsight/plan/assets/embed.js" nonce="abc-1">' . "\n"
+            . '<link rel="modulepreload" href="/mapsight/plan/assets/simpleMap.js" nonce="abc-1">',
+            $withNonce->preloadHtml,
+        );
+        $this->assertStringNotContainsString(' nonce=', $withoutNonce->html);
+    }
+
+    public function test_inline_script_is_the_default(): void
+    {
+        $result = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-default',
+            config: [],
+        ));
+
+        $this->assertSame('', $result->dataBlockHtml);
+        $this->assertStringContainsString('mountEmbed("mapsight-embed-default"', $result->html);
+        $this->assertStringNotContainsString('data-mapsight-embed', $result->html);
+        $this->assertStringNotContainsString('boot.js', $result->html);
+    }
+
+    public function test_without_inline_script_a_data_block_and_a_script_file_replace_it(): void
+    {
+        $config = ['featureSourceUrl' => '/places.geojson', 'enableMap' => true];
+        $result = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-data',
+            config: $config,
+            inlineScript: false,
+        ));
+
+        $this->assertSame(
+            [
+                'containerId' => 'mapsight-embed-data',
+                'preset' => 'simpleMap',
+                'config' => $config,
+            ],
+            $this->startData($result->dataBlockHtml),
+        );
+        $this->assertSame(
+            '<script type="module" src="/mapsight/plan/assets/boot.js"></script>',
+            $result->bootScriptHtml,
+        );
+        $this->assertSame(
+            '<link rel="modulepreload" href="/mapsight/plan/assets/boot.js">',
+            $result->preloadHtml,
+        );
+        $this->assertSame(
+            implode("\n", [
+                $result->stylesheetHtml,
+                $result->preloadHtml,
+                $result->containerHtml,
+                $result->dataBlockHtml,
+                $result->bootScriptHtml,
+            ]) . "\n",
+            $result->html,
+        );
+    }
+
+    public function test_data_block_escapes_html_and_keeps_every_value(): void
+    {
+        $config = [
+            'title' => '</script><script>alert(1)</script>',
+            'comment' => '<!-- <script>',
+            'text' => 'Käse & "Brot" \'frisch\' 🧀',
+        ];
+        $result = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-escape',
+            config: $config,
+            inlineScript: false,
+        ));
+
+        $this->assertSame($config, $this->startData($result->dataBlockHtml)['config'] ?? null);
+        $this->assertSame(2, substr_count($result->dataBlockHtml, '<'));
+    }
+
+    public function test_data_block_sends_an_empty_config_as_object(): void
+    {
+        $result = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-empty',
+            config: [],
+            inlineScript: false,
+        ));
+
+        $this->assertStringContainsString('"config":{}', $result->dataBlockHtml);
+    }
+
+    public function test_script_file_carries_asset_version_and_nonce(): void
+    {
+        $result = (new Renderer())->render(new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-file',
+            config: [],
+            assetBase: '/maps/"><b>/',
+            assetVersion: 'assets-9',
+            scriptNonce: 'abc-1',
+            inlineScript: false,
+        ));
+
+        $url = '/maps/&quot;&gt;&lt;b&gt;/assets/boot.js?v=assets-9';
+        $this->assertSame('<script type="module" src="' . $url . '" nonce="abc-1"></script>', $result->bootScriptHtml);
+        $this->assertSame('<link rel="modulepreload" href="' . $url . '" nonce="abc-1">', $result->preloadHtml);
+        $this->assertStringNotContainsString(' nonce=', $result->dataBlockHtml);
+    }
+
+    public function test_without_inline_script_ssr_and_its_fallback_still_work(): void
+    {
+        $transport = new FakeSsrTransport();
+        $transport->queueV1('<div id="mapsight-embed-ssr-data"></div>', ['app' => ['title' => 'ok']]);
+        $transport->queue(new SsrUnavailable('sidecar down'));
+        $renderer = $this->renderer($transport);
+        $request = new EmbedRequest(
+            preset: 'simpleMap',
+            containerId: 'mapsight-embed-ssr-data',
+            config: [],
+            inlineScript: false,
+        );
+
+        $rendered = $renderer->render($request);
+        $skipped = $renderer->render($request);
+
+        $this->assertSame(SsrOutcome::Rendered, $rendered->ssr);
+        $this->assertStringContainsString('data-dehydrated-state=', $rendered->containerHtml);
+        $this->assertSame(SsrOutcome::SkippedError, $skipped->ssr);
+        $this->assertStringContainsString('<!-- mapsight-ssr-skipped -->', $skipped->html);
+        $this->assertSame($rendered->dataBlockHtml, $skipped->dataBlockHtml);
+    }
+
+    /**
+     * Reads the block like a browser does: the text up to the first closing tag.
+     *
+     * @return array<string, mixed>
+     */
+    private function startData(string $dataBlockHtml): array
+    {
+        $this->assertSame(1, preg_match(
+            '~^<script type="application/json" data-mapsight-embed>(.*?)</script>$~s',
+            $dataBlockHtml,
+            $match,
+        ));
+
+        return json_decode($match[1], true, 512, JSON_THROW_ON_ERROR);
+    }
+
     private function renderer(
         FakeSsrTransport $transport,
         ?ArraySsrResultCache $cache = null,

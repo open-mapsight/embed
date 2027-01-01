@@ -10,6 +10,7 @@ namespace OpenMapsight\Embed;
  * Apply {@see $pageMeta} with the CMS title / OG APIs (or {@see PageMetaTags}),
  * put {@see $stylesheetHtml} / {@see $preloadHtml} in `<head>` when you can,
  * then inject {@see $html} (or the remaining parts) into the page slot.
+ * {@see $dataBlockHtml} is empty unless {@see EmbedRequest::$inlineScript} is false.
  */
 final class RenderedEmbed
 {
@@ -23,6 +24,7 @@ final class RenderedEmbed
         public readonly string $preloadHtml = '',
         public readonly string $containerHtml = '',
         public readonly string $bootScriptHtml = '',
+        public readonly string $dataBlockHtml = '',
     ) {
     }
 }
