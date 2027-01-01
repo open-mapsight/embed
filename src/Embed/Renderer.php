@@ -6,12 +6,20 @@ namespace OpenMapsight\Embed;
 
 /**
  * Emits an embed fragment: CSS + modulepreload + mount container + mountEmbed boot.
+ * Without an inline script, a JSON data block + `boot.js` replace the mountEmbed boot.
  *
  * The mount container is an empty element on a miss. Preset chrome and page
  * wrappers are host-owned. {@see render()} is the only entry point.
  */
 final class Renderer
 {
+    private const JSON_FLAGS = JSON_THROW_ON_ERROR
+        | JSON_UNESCAPED_SLASHES
+        | JSON_HEX_TAG
+        | JSON_HEX_AMP
+        | JSON_HEX_APOS
+        | JSON_HEX_QUOT;
+
     public function __construct(private readonly ?SsrClient $ssr = null)
     {
     }
@@ -23,13 +31,19 @@ final class Renderer
             '<link rel="stylesheet" href="%s">',
             $this->escapeAttr($this->assetUrl($assetBase, 'mapsight.css', $request->assetVersion)),
         );
-        $embedUrl = $this->assetUrl($assetBase, 'embed.js', $request->assetVersion);
-        $presetUrl = $this->assetUrl($assetBase, $request->preset . '.js', $request->assetVersion);
-        $preload = sprintf(
-            '<link rel="modulepreload" href="%s">'."\n".'<link rel="modulepreload" href="%s">',
-            $this->escapeAttr($embedUrl),
-            $this->escapeAttr($presetUrl),
-        );
+        $nonce = $this->nonceAttr($request->scriptNonce);
+        if ($request->inlineScript) {
+            $embedUrl = $this->assetUrl($assetBase, 'embed.js', $request->assetVersion);
+            $presetUrl = $this->assetUrl($assetBase, $request->preset . '.js', $request->assetVersion);
+            $preload = $this->modulePreload($embedUrl, $nonce) . "\n" . $this->modulePreload($presetUrl, $nonce);
+            $dataBlock = '';
+            $boot = $this->bootScript($request, $embedUrl, $presetUrl, $nonce);
+        } else {
+            $bootUrl = $this->assetUrl($assetBase, 'boot.js', $request->assetVersion);
+            $preload = $this->modulePreload($bootUrl, $nonce);
+            $dataBlock = $this->dataBlock($request);
+            $boot = sprintf('<script type="module" src="%s"%s></script>', $this->escapeAttr($bootUrl), $nonce);
+        }
 
         $pageMeta = null;
         $ssrSkipped = false;
@@ -53,12 +67,14 @@ final class Renderer
             }
         }
 
-        $boot = $this->bootScript($request, $embedUrl, $presetUrl);
         $parts = [$stylesheet, $preload];
         if ($ssrSkipped) {
             $parts[] = '<!-- mapsight-ssr-skipped -->';
         }
         $parts[] = $containerHtml;
+        if ($dataBlock !== '') {
+            $parts[] = $dataBlock;
+        }
         $parts[] = $boot;
 
         return new RenderedEmbed(
@@ -71,6 +87,7 @@ final class Renderer
             $preload,
             $containerHtml,
             $boot,
+            $dataBlock,
         );
     }
 
@@ -88,22 +105,34 @@ final class Renderer
         );
     }
 
-    private function bootScript(EmbedRequest $request, string $embedUrl, string $presetUrl): string
+    private function modulePreload(string $url, string $nonce): string
+    {
+        return sprintf('<link rel="modulepreload" href="%s"%s>', $this->escapeAttr($url), $nonce);
+    }
+
+    private function nonceAttr(?string $nonce): string
+    {
+        return $nonce === null || $nonce === '' ? '' : ' nonce="' . $this->escapeAttr($nonce) . '"';
+    }
+
+    private function dataBlock(EmbedRequest $request): string
+    {
+        $json = json_encode(
+            [
+                'containerId' => $request->containerId,
+                'preset' => $request->preset,
+                'config' => (object) $request->config,
+            ],
+            self::JSON_FLAGS,
+        );
+
+        return '<script type="application/json" data-mapsight-embed>' . $json . '</script>';
+    }
+
+    private function bootScript(EmbedRequest $request, string $embedUrl, string $presetUrl, string $nonce): string
     {
         $preset = $request->preset;
-        $configJson = json_encode(
-            $request->config,
-            JSON_THROW_ON_ERROR
-            | JSON_UNESCAPED_SLASHES
-            | JSON_HEX_TAG
-            | JSON_HEX_AMP
-            | JSON_HEX_APOS
-            | JSON_HEX_QUOT,
-        );
-        $nonce = '';
-        if ($request->scriptNonce !== null && $request->scriptNonce !== '') {
-            $nonce = ' nonce="' . $this->escapeAttr($request->scriptNonce) . '"';
-        }
+        $configJson = json_encode($request->config, self::JSON_FLAGS);
 
         return <<<HTML
 <script type="module"{$nonce}>
@@ -134,14 +163,6 @@ HTML;
 
     private function jsString(string $value): string
     {
-        return json_encode(
-            $value,
-            JSON_THROW_ON_ERROR
-            | JSON_UNESCAPED_SLASHES
-            | JSON_HEX_TAG
-            | JSON_HEX_AMP
-            | JSON_HEX_APOS
-            | JSON_HEX_QUOT,
-        );
+        return json_encode($value, self::JSON_FLAGS);
     }
 }
